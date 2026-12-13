@@ -150,7 +150,14 @@ export class GdNfcWriter {
     /** Open the port (if needed) and start listening */
     static async open(port: GdSerialPort): Promise<GdNfcWriter> {
         if (!port.readable || !port.writable) {
-            await port.open({ baudRate: GD_WRITER_BAUD });
+            try {
+                await port.open({ baudRate: GD_WRITER_BAUD });
+            } catch (e) {
+                // Already open (e.g. from an earlier attempt on this page): close and retry once
+                if ((e as Error)?.name !== 'InvalidStateError') throw e;
+                await port.close().catch(() => {});
+                await port.open({ baudRate: GD_WRITER_BAUD });
+            }
         }
         const writer = new GdNfcWriter(port);
         writer.startReading();
@@ -161,35 +168,50 @@ export class GdNfcWriter {
         return !this.closed;
     }
 
+    /**
+     * Read lines in the background. Web Serial reports transmission errors
+     * (framing, parity, overrun, break) as read errors; after such an error
+     * the port offers a fresh stream, so reading simply continues.
+     */
     private startReading() {
-        const readable = this.port.readable;
-        if (!readable) throw new Error('The writer port is not readable');
-        this.reader = readable.getReader();
+        if (!this.port.readable) throw new Error('The writer port is not readable');
         const decoder = new TextDecoder();
         let buffer = '';
 
         this.readLoop = (async () => {
-            try {
-                while (!this.closed) {
-                    const { value, done } = await this.reader!.read();
-                    if (done) break;
-                    buffer += decoder.decode(value, { stream: true });
-                    let nl: number;
-                    while ((nl = buffer.indexOf('\n')) >= 0) {
-                        const raw = buffer.slice(0, nl).replace(/\r$/, '');
-                        buffer = buffer.slice(nl + 1);
-                        this.handleLine(raw);
+            while (!this.closed && this.port.readable) {
+                const reader = this.port.readable.getReader();
+                this.reader = reader;
+                try {
+                    while (true) {
+                        const { value, done } = await reader.read();
+                        if (done) break;
+                        if (this.debug) {
+                            console.log('[GD writer] raw', Array.from(value, b => b.toString(16).padStart(2, '0')).join(' '));
+                        }
+                        buffer += decoder.decode(value, { stream: true });
+                        let nl: number;
+                        while ((nl = buffer.indexOf('\n')) >= 0) {
+                            const raw = buffer.slice(0, nl).replace(/\r$/, '');
+                            buffer = buffer.slice(nl + 1);
+                            this.handleLine(raw);
+                        }
+                        // Protect against a stream without line breaks
+                        if (buffer.length > 4096) buffer = buffer.slice(-1024);
                     }
-                    // Protect against a stream without line breaks
-                    if (buffer.length > 4096) buffer = buffer.slice(-1024);
+                    // done: the reader was cancelled (close) or the stream ended
+                    break;
+                } catch (e) {
+                    if (this.closed) break;
+                    console.warn('[GD writer] read error, continuing:', (e as Error)?.name, (e as Error)?.message);
+                    buffer = '';
+                    await sleep(50);
+                } finally {
+                    try { reader.releaseLock(); } catch { /* ignore */ }
+                    if (this.reader === reader) this.reader = null;
                 }
-            } catch (e) {
-                if (!this.closed && this.debug) console.warn('[GD writer] read error', e);
-            } finally {
-                this.closed = true;
-                try { this.reader?.releaseLock(); } catch { /* ignore */ }
-                this.reader = null;
             }
+            this.closed = true;
         })();
     }
 
