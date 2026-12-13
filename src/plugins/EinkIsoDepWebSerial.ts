@@ -10,6 +10,7 @@
  */
 import { WebPlugin } from '@capacitor/core';
 import { Pn532, type ByteStreamPort, type Pn532Target } from './Pn532';
+import { isGdWriterPort } from './GdNfcWriter';
 
 // Minimal Web Serial typings (avoid an extra @types dependency)
 interface SerialPortLike extends ByteStreamPort {
@@ -25,7 +26,7 @@ interface SerialLike {
 }
 
 /** USB vendor IDs of the usual USB-serial chips on PN532 boards */
-const USB_SERIAL_FILTERS = [
+export const USB_SERIAL_FILTERS = [
     { usbVendorId: 0x1a86 }, // WCH CH340 / CH341 / CH9102
     { usbVendorId: 0x10c4 }, // Silicon Labs CP210x
     { usbVendorId: 0x0403 }, // FTDI
@@ -65,7 +66,8 @@ export class EinkIsoDepWebSerial extends WebPlugin {
         if (this.pn532) return this.pn532;
 
         const serial = this.serial;
-        let port = (await serial.getPorts())[0];
+        // The Good Display writer has its own driver (GdNfcWriter), never use it as PN532
+        let port = (await serial.getPorts()).find(p => !isGdWriterPort(p));
         if (!port) {
             port = await serial.requestPort({ filters: USB_SERIAL_FILTERS });
         }

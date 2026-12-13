@@ -20,6 +20,7 @@ import { KeepAwake } from '@capacitor-community/keep-awake';
 import { Capacitor } from '@capacitor/core';
 import { isWebSerialAvailable } from '../../../plugins/EinkIsoDepWebSerial';
 import { REMOTE_AVAILABLE, sendToStation } from '$lib/remote-sync';
+import { isAbortError, syncWithUsbWriter } from '$lib/usb-writer-sync';
 
 const IS_NATIVE_APP = Capacitor.isNativePlatform();
 // Phone without NFC access (e.g. iPhone): send the image to the Mac, which writes it with the USB writer
@@ -91,8 +92,12 @@ let refreshingStatus = $derived(syncStatuses[SyncStep.REFRESHING]);
 
 let errorMessage: undefined | string = $state(undefined);
 let remoteWaiting = $state(false);
+/** Hint from the USB writer while waiting for the badge */
+let writerHint = $state('');
+let usbAbort: AbortController | null = null;
 
 function reset() {
+    writerHint = '';
     errorMessage = undefined;
     currentStep = SyncStep.WAITING;
 
@@ -171,6 +176,29 @@ function createHandler(): SyncProgressHandler {
     };
 }
 
+async function syncWithUsb(imageData: ImageData) {
+    usbAbort?.abort();
+    const abort = new AbortController();
+    usbAbort = abort;
+    writerHint = '';
+    currentStep = SyncStep.WAITING;
+    try {
+        await syncWithUsbWriter(targetDevice, imageData, createHandler(), {
+            allowPortPrompt: true,
+            cardTimeoutMs: 120_000,
+            signal: abort.signal,
+            onWaiting: hint => { writerHint = hint; },
+        });
+    } catch (error) {
+        if (!isAbortError(error)) {
+            errorMessage = '' + ((error as Error)?.message ?? error);
+            console.error(errorMessage);
+        }
+    } finally {
+        if (usbAbort === abort) usbAbort = null;
+    }
+}
+
 async function scanNfc() {
     reset();
 
@@ -188,11 +216,18 @@ async function scanNfc() {
 
     if (IS_REMOTE) {
         remoteWaiting = false;
-        sendToStation(targetDevice.deviceInfo.id, imageData, createHandler(), () => { remoteWaiting = true; })
+        sendToStation(targetDevice.deviceInfo.id, imageData, createHandler(), hint => { remoteWaiting = true; writerHint = hint ?? ''; })
             .catch(error => {
                 errorMessage = '' + (error?.message ?? error);
                 console.error(errorMessage);
             });
+        return;
+    }
+
+    if (!IS_NATIVE_APP) {
+        // Computer: USB NFC writer via Web Serial (Good Display writer or PN532).
+        // Not awaited: the dialog opens right away and shows the progress.
+        void syncWithUsb(imageData);
         return;
     }
 
@@ -247,6 +282,8 @@ onMount(async () => {
     isNfcUnsupported = IS_NATIVE_APP && deviceManufacturer in UNSUPPORTED_MANUFACTURERS;
 
     dialog.addEventListener('close', async e => {
+        usbAbort?.abort();
+        usbAbort = null;
         reset();
         await KeepAwake.allowSleep().catch(() => {});
 
@@ -357,12 +394,12 @@ onMount(async () => {
                         <div class="mb-3">
                             <p class="text-sm">
                                 {#if IS_REMOTE}
-                                    {remoteWaiting ? 'Place the Eink display on the NFC writer at the Mac now.' : 'Sending the image to the Mac…'}
+                                    {remoteWaiting ? (writerHint ? writerHint + ' (at the Mac)' : 'Place the Eink display on the NFC writer at the Mac now.') : 'Sending the image to the Mac…'}
                                     <span class="text-xs opacity-70">(The Mac writes it with the USB NFC writer.)</span>
                                 {:else if IS_NATIVE_APP}
                                     Place your phone over the Eink display to start syncing.
                                 {:else}
-                                    Place the Eink display on the USB NFC writer to start syncing.
+                                    {writerHint || 'Place the Eink display on the USB NFC writer to start syncing.'}
                                     <span class="text-xs opacity-70">(First time: pick the writer's serial port in the browser window.)</span>
                                 {/if}
                                 <span class="text-warning text-xs">Warning: syncing to the wrong display may corrupt it!</span>

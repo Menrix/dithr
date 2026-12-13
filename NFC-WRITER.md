@@ -1,10 +1,12 @@
-# DITHR with a USB NFC writer (PN532) on the Mac
+# DITHR with a USB NFC writer on the Mac
 
 This fork adds three things to the DITHR web version:
 
-1. **Sync via USB NFC writer** – send images to NFC e-ink displays (e.g. the
-   Good Display 3.6" Spectra 6 badge) from Chrome/Edge on a computer, using a
-   PN532 NFC module connected by USB.
+1. **Sync via USB NFC writer** – send images to NFC e-ink displays from
+   Chrome/Edge on a computer, using a writer connected by USB:
+   - the **Good Display NFC Tag Writer DMPENRAB1** for the Good Display 3.6"
+     Spectra 6 badge (DMN036EW), or
+   - a **PN532** NFC module for other NFC e-ink displays.
 2. **Send from iPhone via Mac** – an iPhone (which can't use NFC from a web page)
    sends the finished image over Wi-Fi to the Mac, which writes it with the USB writer.
 3. **Touch improvements** – pinch to scale and twist to rotate with two fingers,
@@ -12,9 +14,32 @@ This fork adds three things to the DITHR web version:
 
 The Android app works as before.
 
-> ⚠️ The USB writer part has been tested against a simulated PN532 only so far.
+> ⚠️ Both writers have been tested against simulated devices only so far.
 
 ## 1. Prepare the NFC writer
+
+### Which writer?
+
+| Display | Writer |
+|---|---|
+| Good Display 3.6" Spectra 6 badge (DMN036EW) | **Good Display DMPENRAB1** |
+| other NFC e-ink displays supported by DITHR | PN532 USB module |
+
+Why: the 3.6" Spectra 6 badge needs a lot of energy during its ~15 s refresh.
+Small PN532 modules (and even a Flipper Zero) can talk to it, but their field
+is too weak to keep it powered until the refresh is done. The DMPENRAB1 has an
+antenna as big as the badge and handles the whole NFC part itself.
+
+### Good Display DMPENRAB1
+
+- Connect it to the computer by USB (Mini-USB on the writer; a USB-C to
+  Mini-USB **data** cable works fine on a Mac). macOS needs no driver
+  (it shows up as an FTDI USB serial device).
+- Nothing else to set up. Protocol: taken from the official PC software
+  "NFC 1.0.10" (115200 baud, header `picksmart&M=1&H=400&W=600&S=2&C=6`
+  followed by the pixel data).
+
+### PN532 module
 
 - Set the mode switches on the PN532 board to **UART** (also called **HSU**).
   On most boards: both switches **OFF / 0** (see the print on the board).
@@ -56,9 +81,13 @@ by itself after about 20 seconds. You can drag the app into the Dock.
 1. Select your device (e.g. "Good Display 3.6" Badge"), set up the image,
    switch to **Dither**.
 2. Click **SYNC**. The first time, Chrome asks which device it may use –
-   choose the entry with "USB Serial" / "CH340".
+   choose your writer (Good Display writer: "FT230X" / "USB Serial";
+   PN532: "USB Serial" / "CH340").
 3. Place the display flat on the writer and **leave it there** until
-   "Finished!" appears (including the screen refresh, about 15 seconds).
+   "Finished!" appears (including the screen refresh).
+   - Good Display writer: if the badge already lies on the writer, lift it
+     and put it back – the writer reports a badge when it is put down.
+     Transfer takes about 20 s, then DITHR waits 25 s for the refresh.
 
 ## 4. Send from iPhone via the Mac
 
@@ -81,16 +110,23 @@ Public/guest Wi-Fi networks often block devices from seeing each other.
 
 ## Troubleshooting
 
-- **"does not answer"**: the board's mode switch is not set to UART/HSU.
+- **"does not answer"** (PN532): the board's mode switch is not set to UART/HSU.
+- **"No badge found on the writer"** (Good Display writer): lift the badge and
+  put it back in the middle of the writer.
+- **Wrong writer chosen**: in Chrome click the icon left of the address →
+  reset the USB serial permission, then click SYNC again.
 - **"No Mac station found"** (on the phone): open DITHR in **Chrome** on the Mac
   (Safari on the Mac can't be the station).
 - **Detailed log**: in Chrome open the console (`Alt+Cmd+J`), enter
-  `localStorage.setItem('dithr.pn532.debug','1')`, reload, sync again.
-  Every data packet is then logged.
+  `localStorage.setItem('dithr.pn532.debug','1')` (PN532) or
+  `localStorage.setItem('dithr.writer.debug','1')` (Good Display writer),
+  reload, sync again. Every message is then logged.
 - **Mac app log**: `~/Library/Logs/dithr.log`
 
 ## What was changed
 
+- `src/plugins/GdNfcWriter.ts` – Good Display DMPENRAB1 writer over serial (new)
+- `src/lib/usb-writer-sync.ts` – picks the writer and runs the sync in the browser (new)
 - `src/plugins/Pn532.ts` – talks to the PN532 chip over serial (new)
 - `src/plugins/EinkIsoDepWebSerial.ts` – browser replacement for the phone's NFC (new)
 - `src/plugins/EinkIsoDep.ts` – uses the USB writer in the browser
