@@ -105,7 +105,7 @@ const deviceImagesList = fs.readdirSync('./static/images/devices').map(item => i
 
 export default defineConfig({
     server: {
-        // Allow opening DITHR on the iPhone via the Mac's network name, e.g. http://MacBook-Pro.local:5173/app/
+        // Allow opening DITHR on the iPhone via the Mac's network name, e.g. http://your-mac-name.local:5173/app/
         allowedHosts: ['.local'],
     },
     define: {

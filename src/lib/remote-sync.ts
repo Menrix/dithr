@@ -9,9 +9,8 @@
  */
 import { SyncStep } from '$lib/shared';
 import { DEVICES } from '$lib/devices';
-import { NfcFmscEinkDevice } from '$lib/devices/NfcFmscEinkDevice';
 import { NfcEinkDevice } from '$lib/devices/NfcEinkDevice';
-import { EinkIsoDep } from '../plugins/EinkIsoDep';
+import { syncWithUsbWriter } from '$lib/usb-writer-sync';
 
 export const REMOTE_AVAILABLE = !!import.meta.hot;
 
@@ -25,7 +24,7 @@ export type RemoteSyncRequest = {
 };
 
 export type RemoteProgress =
-    | { id: string; type: 'waiting' }
+    | { id: string; type: 'waiting'; hint?: string }
     | { id: string; type: 'step'; step: SyncStep }
     | { id: string; type: 'transfer'; currentScreen: number; totalScreens: number; currentPacket: number; totalPackets: number }
     | { id: string; type: 'refresh'; remaining: number }
@@ -58,7 +57,7 @@ function fromBase64(b64: string): Uint8ClampedArray<ArrayBuffer> {
  * Send the image to the Mac station. Resolves when the badge is done,
  * rejects with a readable message on error.
  */
-export function sendToStation(deviceId: string, imageData: ImageData, handler: SyncProgressHandler, onWaiting: () => void): Promise<void> {
+export function sendToStation(deviceId: string, imageData: ImageData, handler: SyncProgressHandler, onWaiting: (hint?: string) => void): Promise<void> {
     const hot = import.meta.hot;
     if (!hot) return Promise.reject(new Error('Sending via Mac only works while DITHR runs on the Mac'));
 
@@ -81,7 +80,7 @@ export function sendToStation(deviceId: string, imageData: ImageData, handler: S
             if (msg.id !== id) return;
             answered = true;
             switch (msg.type) {
-                case 'waiting': onWaiting(); break;
+                case 'waiting': onWaiting(msg.hint); break;
                 case 'step': handler.switchStep(msg.step); break;
                 case 'transfer': handler.onTransferProgress(msg.currentScreen, msg.totalScreens, msg.currentPacket, msg.totalPackets); break;
                 case 'refresh': handler.onRefreshCountdown(msg.remaining); break;
@@ -129,9 +128,6 @@ export function startStation(onStatus: (status: StationStatus, text?: string) =>
         }
         stationBusy = true;
 
-        let tagHandle = null as { remove(): Promise<void> } | null;
-        let tagTimeout: ReturnType<typeof setTimeout> | undefined;
-
         try {
             const info = DEVICES[req.deviceId];
             if (!info || req.deviceId === 'custom') throw new Error('This device is not supported via Mac');
@@ -140,49 +136,29 @@ export function startStation(onStatus: (status: StationStatus, text?: string) =>
 
             const imageData = new ImageData(fromBase64(req.rgba), req.width, req.height);
 
-            await EinkIsoDep.stopScanning().catch(() => {});
-            try {
-                await EinkIsoDep.startScanning();
-            } catch (e) {
-                throw new Error('NFC writer on the Mac is not ready. Press SYNC once on the Mac to allow the writer. (' + (e as Error).message + ')');
-            }
-
-            onStatus('waiting', 'Waiting for the badge on the writer…');
-            report({ type: 'waiting' });
-
-            await new Promise<void>((resolve, reject) => {
-                tagTimeout = setTimeout(() => reject(new Error('No badge found on the writer (60 s)')), 60_000);
-
-                EinkIsoDep.addListener('onTagReady', async () => {
-                    clearTimeout(tagTimeout);
+            const handler: SyncProgressHandler = {
+                onTransferProgress: (currentScreen, totalScreens, currentPacket, totalPackets) => {
                     onStatus('busy', 'Sending image…');
-                    try {
-                        await EinkIsoDep.connect({ timeout: 10000 });
-                        const hardwareConfig = device instanceof NfcFmscEinkDevice ? await NfcFmscEinkDevice.getHardwareConfig() : undefined;
+                    report({ type: 'transfer', currentScreen, totalScreens, currentPacket, totalPackets });
+                },
+                onRefreshCountdown: (remaining) => report({ type: 'refresh', remaining }),
+                onError: () => {},
+                switchStep: (step) => report({ type: 'step', step }),
+            };
 
-                        const handler: SyncProgressHandler = {
-                            onTransferProgress: (currentScreen, totalScreens, currentPacket, totalPackets) =>
-                                report({ type: 'transfer', currentScreen, totalScreens, currentPacket, totalPackets }),
-                            onRefreshCountdown: (remaining) => report({ type: 'refresh', remaining }),
-                            onError: () => {},
-                            switchStep: (step) => report({ type: 'step', step }),
-                        };
-                        await device.syncImage(hardwareConfig as EinkHardwareConfig, imageData, handler);
-                        resolve();
-                    } catch (e) {
-                        reject(e);
-                    }
-                }).then(h => { tagHandle = h; });
+            await syncWithUsbWriter(device, imageData, handler, {
+                allowPortPrompt: false, // no click on the Mac: use the writer allowed before
+                cardTimeoutMs: 60_000,
+                onWaiting: (hint) => {
+                    onStatus('waiting', hint);
+                    report({ type: 'waiting', hint });
+                },
             });
 
             report({ type: 'done' });
         } catch (e) {
             report({ type: 'error', message: (e as Error).message ?? String(e) });
         } finally {
-            clearTimeout(tagTimeout);
-            await tagHandle?.remove().catch(() => {});
-            await EinkIsoDep.close().catch(() => {});
-            await EinkIsoDep.stopScanning().catch(() => {});
             stationBusy = false;
             onStatus('ready');
         }
