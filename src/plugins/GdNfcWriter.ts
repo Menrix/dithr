@@ -141,6 +141,8 @@ export class GdNfcWriter {
     private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     private readLoop: Promise<void> | null = null;
     private closed = false;
+    /** Time of the last message from the writer */
+    private lastLineAt = 0;
     private waiters = new Set<(line: GdWriterLine) => void>();
 
     private constructor(port: GdSerialPort) {
@@ -218,6 +220,7 @@ export class GdNfcWriter {
     private handleLine(raw: string) {
         const line = parseWriterLine(raw);
         if (!line) return;
+        this.lastLineAt = Date.now();
         if (this.debug) console.log('[GD writer] <', raw);
         if (line.kind === 'no-card') {
             this.cardPresent = false;
@@ -265,6 +268,20 @@ export class GdNfcWriter {
             throw new Error(`No badge found on the writer (${Math.round(timeoutMs / 1000)} s)`);
         }
         return id;
+    }
+
+    /**
+     * Wait until the writer has been quiet for `quietMs` (at most `maxMs`).
+     * Right after detecting a badge the writer keeps talking to it for a
+     * moment; data sent during that time is ignored.
+     */
+    async waitForQuiet(quietMs: number, maxMs: number, signal?: AbortSignal): Promise<void> {
+        const start = Date.now();
+        while (Date.now() - this.lastLineAt < quietMs && Date.now() - start < maxMs) {
+            if (signal?.aborted) throw abortError();
+            await sleep(50);
+        }
+        if (this.debug) console.log(`[GD writer] quiet after ${Date.now() - start} ms`);
     }
 
     private async write(bytes: Uint8Array) {

@@ -129,6 +129,11 @@ async function syncWithGdWriter(
     options.onWaiting('Place the badge on the writer. If it already lies there, lift it and put it back.');
     await writer.waitForCard(options.cardTimeoutMs, options.signal);
 
+    // The writer keeps talking to the badge for a moment after detecting it:
+    // wait until it is quiet, then send (like a person clicking "send")
+    await writer.waitForQuiet(1500, 10_000, options.signal);
+    if (!writer.cardPresent) throw new Error('The badge was removed from the writer');
+
     handler.switchStep(SyncStep.SENDING);
     await writer.sendImage(model, pixels, (sent, total) => handler.onTransferProgress(1, 1, sent, total), options.signal);
 
